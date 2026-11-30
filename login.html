@@ -190,6 +190,20 @@ input::placeholder {
   color: #A2E8D1;
 }
 
+.dashboard-return {
+  display: block;
+  margin: -6px 0 18px;
+  color: #69A5FA;
+  font-size: 13px;
+  font-weight: bold;
+  text-align: center;
+  text-decoration: none;
+}
+
+.dashboard-return[hidden] {
+  display: none;
+}
+
 .register-link {
   text-align: center;
   margin-top: 27px;
@@ -235,6 +249,9 @@ input::placeholder {
   </p>
 
   <div id="message" class="message" role="alert"></div>
+  <a class="dashboard-return" id="returnToDashboard" href="dashboard.html" hidden>
+    Return to dashboard
+  </a>
 
   <form id="loginForm">
 
@@ -304,20 +321,60 @@ const form = document.getElementById("loginForm");
 const message = document.getElementById("message");
 const submitBtn = document.getElementById("submitBtn");
 const passwordInput = document.getElementById("password");
+const returnToDashboard = document.getElementById("returnToDashboard");
 
 let isSigningIn = false;
 let isRedirecting = false;
+let currentAuthUser = null;
+let authStateError = false;
+let initialAuthStateResolved = false;
+let resolveInitialAuthState;
+const initialAuthState = new Promise(resolve => {
+  resolveInitialAuthState = resolve;
+});
 
 function showMessage(text, type) {
   message.textContent = text;
   message.className = "message " + type;
 }
 
-// Check whether the user is already logged in.
+function showAlreadySignedInMessage() {
+  showMessage(
+    "You are already signed in. Return to your dashboard and use Log out before signing into another account.",
+    "error"
+  );
+  returnToDashboard.hidden = false;
+  submitBtn.disabled = true;
+}
+
+// Wait for Firebase to restore the persisted session before enabling sign-in.
 onAuthStateChanged(auth, (user) => {
-  if (user && !isSigningIn && !isRedirecting) {
-    window.location.replace("dashboard.html");
+  currentAuthUser = user;
+
+  if (!initialAuthStateResolved) {
+    initialAuthStateResolved = true;
+    resolveInitialAuthState({ user });
   }
+
+  if (user && !isSigningIn && !isRedirecting) {
+    showAlreadySignedInMessage();
+  } else if (!user && !isSigningIn && !isRedirecting) {
+    submitBtn.disabled = false;
+  }
+}, (error) => {
+  console.error("Login auth-state error:", error);
+  authStateError = true;
+
+  if (!initialAuthStateResolved) {
+    initialAuthStateResolved = true;
+    resolveInitialAuthState({ error: true });
+  }
+
+  submitBtn.disabled = true;
+  showMessage(
+    "Unable to verify your sign-in status. Refresh the page before signing in.",
+    "error"
+  );
 });
 
 // Show registration success message.
@@ -349,14 +406,51 @@ form.addEventListener("submit", async (event) => {
 
   if (isSigningIn) return;
 
+  isSigningIn = true;
+  submitBtn.disabled = true;
+  submitBtn.textContent = "Checking account...";
+
+  const restoredAuthState = await initialAuthState;
+  if (authStateError || restoredAuthState.error) {
+    showMessage(
+      "Unable to verify your sign-in status. Refresh the page before signing in.",
+      "error"
+    );
+    isSigningIn = false;
+    submitBtn.textContent = "Sign In";
+    return;
+  }
+
+  if (restoredAuthState.user || currentAuthUser || auth.currentUser) {
+    showAlreadySignedInMessage();
+    isSigningIn = false;
+    submitBtn.textContent = "Sign In";
+    return;
+  }
+
   const email = document.getElementById("email").value.trim();
   const password = passwordInput.value;
 
-  isSigningIn = true;
-  submitBtn.disabled = true;
   submitBtn.textContent = "Signing in...";
 
   try {
+
+    if (authStateError) {
+      showMessage(
+        "Unable to verify your sign-in status. Refresh the page before signing in.",
+        "error"
+      );
+      isSigningIn = false;
+      submitBtn.textContent = "Sign In";
+      return;
+    }
+
+    if (currentAuthUser || auth.currentUser) {
+      showAlreadySignedInMessage();
+      isSigningIn = false;
+      submitBtn.textContent = "Sign In";
+      return;
+    }
 
     await signInWithEmailAndPassword(auth, email, password);
 

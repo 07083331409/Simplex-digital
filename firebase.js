@@ -1,7 +1,21 @@
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-app.js";
 import { getAuth } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-auth.js";
-import { getFirestore } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-firestore.js";
+import {
+  deleteDoc,
+  doc,
+  getFirestore
+} from "https://www.gstatic.com/firebasejs/12.4.0/firebase-firestore.js";
+import {
+  deleteToken,
+  getMessaging,
+  getToken,
+  isSupported
+} from "https://www.gstatic.com/firebasejs/12.4.0/firebase-messaging.js";
+import {
+  getId,
+  getInstallations
+} from "https://www.gstatic.com/firebasejs/12.4.0/firebase-installations.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyBqbUqlgPpDK3rcGp9ON1uArN_PYUre1rY",
@@ -14,12 +28,35 @@ const firebaseConfig = {
 };
 
 // Initialize Firebase
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 
 // Initialize Authentication
 export const auth = getAuth(app);
 
 // Initialize Firestore Database
 export const db = getFirestore(app);
+
+export async function removeCurrentDevicePushRegistration(user) {
+  if (!user?.uid || auth.currentUser?.uid !== user.uid) {
+    throw new Error("The authenticated user changed before device cleanup.");
+  }
+
+  const installationId = await getId(getInstallations(app));
+
+  if (auth.currentUser?.uid !== user.uid) {
+    throw new Error("The authenticated user changed before device cleanup.");
+  }
+
+  await deleteDoc(doc(db, "users", user.uid, "pushDevices", installationId));
+}
+
+export {
+  deleteToken,
+  getId,
+  getInstallations,
+  getMessaging,
+  getToken,
+  isSupported
+};
 
 console.log("SIMPLEXPING Firebase connected successfully!");

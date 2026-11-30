@@ -1368,7 +1368,11 @@ footer {
 
 <script type="module">
 
-import { auth, db } from "./firebase.js";
+import {
+  auth,
+  db,
+  removeCurrentDevicePushRegistration
+} from "./firebase.js";
 
 import {
   onAuthStateChanged,
@@ -1497,6 +1501,12 @@ logoutBtn.addEventListener("click", async () => {
 
   try {
 
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error("No authenticated user is available for logout.");
+    }
+
+    await removeCurrentDevicePushRegistration(user);
     await signOut(auth);
     window.location.replace("login.html");
 
@@ -1504,7 +1514,9 @@ logoutBtn.addEventListener("click", async () => {
 
     console.error("Logout error:", error);
 
-    alert("Unable to log out. Please try again.");
+    alert(
+      "Unable to safely log out because this device's notification registration could not be removed. Check your connection and try again."
+    );
 
     logoutBtn.disabled = false;
     logoutBtn.textContent = "Log out";

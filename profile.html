@@ -278,6 +278,49 @@ button:disabled {
   color: #A2E8D1;
 }
 
+.notification-settings {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid #263750;
+}
+
+.notification-settings h3 {
+  font-size: 17px;
+  margin-bottom: 8px;
+}
+
+.notification-settings > p {
+  color: #9AAAC0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.notification-status {
+  margin-top: 14px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: #172840;
+  color: #C6D5E9;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.notification-status[data-state="success"] {
+  background: #173E3A;
+  color: #A2E8D1;
+}
+
+.notification-status[data-state="error"] {
+  background: #48232B;
+  color: #FFB9C3;
+}
+
+.notification-status[data-state="warning"] {
+  background: #45391F;
+  color: #F4D99A;
+}
+
 @media (max-width: 500px) {
   body {
     padding: 15px;
@@ -447,12 +490,49 @@ button:disabled {
 
     </form>
 
+    <section class="notification-settings" aria-labelledby="notificationSettingsTitle">
+      <h3 id="notificationSettingsTitle">Call notifications</h3>
+      <p>Enable this browser to receive SIMPLEXPING incoming-call alerts.</p>
+
+      <div class="actions notification-actions">
+        <button type="button" class="save-btn" id="enableNotificationsBtn">
+          Enable Call Notifications
+        </button>
+        <button type="button" class="logout-btn" id="disableNotificationsBtn">
+          Disable Notifications
+        </button>
+      </div>
+
+      <p
+        class="notification-status"
+        id="notificationStatus"
+        data-state="info"
+        role="status"
+        aria-live="polite"
+      >Notifications are off until you enable them for this browser.</p>
+      <p class="help">
+        Disabling here removes this device's registration. Browser notification
+        permission must be changed separately in Android or Chrome settings.
+      </p>
+    </section>
+
   </section>
 
 </main>
 
 <script type="module">
-import { auth, db } from "./firebase.js";
+import {
+  app,
+  auth,
+  db,
+  deleteToken,
+  getId,
+  getInstallations,
+  getMessaging,
+  getToken,
+  isSupported,
+  removeCurrentDevicePushRegistration
+} from "./firebase.js";
 
 import {
   onAuthStateChanged,
@@ -462,7 +542,10 @@ import {
 
 import {
   doc,
+  deleteDoc,
+  getDoc,
   setDoc,
+  updateDoc,
   onSnapshot,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-firestore.js";
@@ -483,12 +566,20 @@ const avatarImage = document.getElementById("avatarImage");
 const fullNameInput = document.getElementById("fullName");
 const usernameInput = document.getElementById("username");
 const displayName = document.getElementById("displayName");
+const enableNotificationsBtn = document.getElementById("enableNotificationsBtn");
+const disableNotificationsBtn = document.getElementById("disableNotificationsBtn");
+const notificationStatus = document.getElementById("notificationStatus");
 
 let currentUser = null;
 let uploadInProgress = false;
+let notificationActionInProgress = false;
 let profileLoaded = false;
 let profileFormDirty = false;
 let stopProfileListener = null;
+
+const APP_BASE_PATH = "/Simplex-digital/";
+const MESSAGING_SW_PATH = `${APP_BASE_PATH}firebase-messaging-sw.js`;
+const VAPID_PUBLIC_KEY = "BERO5B5qtWQ02EfPZEx7xKDRctp40Bjcj7ROKv2K_jpRxppOdmtAVda_dgk5-EyORi0CJZWcn1DYl7Ds6dSMS5g";
 
 function showMessage(text, type) {
   message.textContent = text;
@@ -499,6 +590,400 @@ function clearMessage() {
   message.textContent = "";
   message.className = "message";
 }
+
+function showNotificationStatus(text, state = "info") {
+  notificationStatus.textContent = text;
+  notificationStatus.dataset.state = state;
+}
+
+function getDeviceStorageKey(userId) {
+  return `simplexping-push-device:${userId}`;
+}
+
+function getPushDeviceRef(userId, installationId) {
+  return doc(db, "users", userId, "pushDevices", installationId);
+}
+
+function setNotificationButtonsDisabled(disabled) {
+  enableNotificationsBtn.disabled = disabled;
+  disableNotificationsBtn.disabled = disabled;
+}
+
+async function refreshNotificationStatus(user) {
+  if (
+    !("Notification" in window) ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window)
+  ) {
+    showNotificationStatus(
+      "Push notifications are not supported by this browser.",
+      "warning"
+    );
+    return;
+  }
+
+  if (Notification.permission === "denied") {
+    showNotificationStatus(
+      "Notification permission is denied. Allow it in Android or Chrome settings to enable call alerts.",
+      "warning"
+    );
+    return;
+  }
+
+  try {
+    if (!(await isSupported())) {
+      showNotificationStatus(
+        "Push notifications are not supported by this browser.",
+        "warning"
+      );
+      return;
+    }
+
+    if (Notification.permission !== "granted") {
+      showNotificationStatus(
+        "Notifications are off until you enable them for this browser."
+      );
+      return;
+    }
+
+    const installationId = await getId(getInstallations(app));
+
+    const deviceRef = getPushDeviceRef(user.uid, installationId);
+    const deviceSnapshot = await getDoc(deviceRef);
+
+    if (deviceSnapshot.exists()) {
+      try {
+        const serviceWorkerRegistration = await navigator.serviceWorker.register(
+          MESSAGING_SW_PATH,
+          { scope: APP_BASE_PATH }
+        );
+        const messaging = getMessaging(app);
+        const token = await getToken(messaging, {
+          vapidKey: VAPID_PUBLIC_KEY,
+          serviceWorkerRegistration
+        });
+
+        if (token !== deviceSnapshot.data().token) {
+          await updateDoc(deviceRef, {
+            token,
+            updatedAt: serverTimestamp()
+          });
+        }
+
+        try {
+          localStorage.setItem(getDeviceStorageKey(user.uid), installationId);
+        } catch {
+          // The Firestore registration remains authoritative.
+        }
+
+        showNotificationStatus("Call notifications are enabled on this device.", "success");
+      } catch {
+        showNotificationStatus(
+          "Call notifications remain enabled, but this device could not refresh its registration. Please retry later.",
+          "warning"
+        );
+      }
+      return;
+    }
+
+    try {
+      localStorage.removeItem(getDeviceStorageKey(user.uid));
+    } catch {
+      // The missing Firestore registration still means this device is not enrolled.
+    }
+    showNotificationStatus(
+      "Notifications are off until you enable them for this browser."
+    );
+  } catch (error) {
+    showNotificationStatus(
+      getErrorMessage(error, "Unable to check notification settings."),
+      "error"
+    );
+  }
+}
+
+enableNotificationsBtn.addEventListener("click", async () => {
+  if (!currentUser || notificationActionInProgress) return;
+
+  const user = currentUser;
+  notificationActionInProgress = true;
+  setNotificationButtonsDisabled(true);
+
+  try {
+    if (
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window)
+    ) {
+      showNotificationStatus(
+        "Push notifications are not supported by this browser.",
+        "warning"
+      );
+      return;
+    }
+
+    const supported = await isSupported();
+    if (!supported) {
+      showNotificationStatus(
+        "Push notifications are not supported by this browser.",
+        "warning"
+      );
+      return;
+    }
+
+    const permission = Notification.permission === "granted"
+      ? "granted"
+      : await Notification.requestPermission();
+
+    if (permission !== "granted") {
+      showNotificationStatus(
+        "Notification permission was denied. Allow it in Android or Chrome settings, then try again.",
+        "warning"
+      );
+      return;
+    }
+
+    const serviceWorkerRegistration = await navigator.serviceWorker.register(
+      MESSAGING_SW_PATH,
+      { scope: APP_BASE_PATH }
+    );
+    const messaging = getMessaging(app);
+    const installationId = await getId(getInstallations(app));
+    const token = await getToken(messaging, {
+      vapidKey: VAPID_PUBLIC_KEY,
+      serviceWorkerRegistration
+    });
+    const deviceRef = getPushDeviceRef(user.uid, installationId);
+    const deviceSnapshot = await getDoc(deviceRef);
+
+    let createdAt = serverTimestamp();
+    if (deviceSnapshot.exists()) {
+      createdAt = deviceSnapshot.data().createdAt;
+      if (!createdAt) {
+        throw new Error(
+          "The existing device registration is incomplete. Please contact support."
+        );
+      }
+    }
+
+    await setDoc(deviceRef, {
+      token,
+      platform: "web",
+      createdAt,
+      updatedAt: serverTimestamp()
+    }, {
+      merge: true
+    });
+
+    let localStatusSaved = true;
+    try {
+      localStorage.setItem(getDeviceStorageKey(user.uid), installationId);
+    } catch {
+      localStatusSaved = false;
+    }
+
+    showNotificationStatus(
+      localStatusSaved
+        ? "Call notifications are enabled on this device."
+        : "Call notifications are enabled, but this browser could not save the local status. You can still disable notifications here.",
+      localStatusSaved ? "success" : "warning"
+    );
+  } catch (error) {
+    showNotificationStatus(
+      getErrorMessage(
+        error,
+        "Unable to enable call notifications. Check your connection and try again."
+      ),
+      "error"
+    );
+  } finally {
+    notificationActionInProgress = false;
+    setNotificationButtonsDisabled(false);
+  }
+});
+
+disableNotificationsBtn.addEventListener("click", async () => {
+  if (!currentUser || notificationActionInProgress) return;
+
+  const user = currentUser;
+  notificationActionInProgress = true;
+  setNotificationButtonsDisabled(true);
+
+  try {
+    let installationId;
+    try {
+      installationId = await getId(getInstallations(app));
+    } catch (error) {
+      try {
+        installationId = localStorage.getItem(getDeviceStorageKey(user.uid));
+      } catch {
+        installationId = null;
+      }
+      if (!installationId) throw error;
+    }
+
+    const deviceRef = getPushDeviceRef(user.uid, installationId);
+    let fcmRegistrationRemoved = "not confirmed";
+    let pushSubscriptionUnsubscribed = "not confirmed";
+    let deviceRecordRemoved = false;
+    let serviceWorkerRegistration = null;
+    let messagingSupported = false;
+
+    try {
+      messagingSupported = await isSupported();
+    } catch {
+      messagingSupported = false;
+    }
+
+    if ("serviceWorker" in navigator) {
+      try {
+        serviceWorkerRegistration = await navigator.serviceWorker.getRegistration(
+          MESSAGING_SW_PATH
+        );
+      } catch {
+        serviceWorkerRegistration = null;
+      }
+    }
+
+    let existingPushSubscription = null;
+    if (serviceWorkerRegistration?.pushManager) {
+      try {
+        existingPushSubscription =
+          await serviceWorkerRegistration.pushManager.getSubscription();
+      } catch {
+        existingPushSubscription = null;
+      }
+    }
+
+    if (
+      messagingSupported &&
+      Notification.permission === "granted" &&
+      existingPushSubscription
+    ) {
+      const messaging = getMessaging(app);
+      let messagingRegistrationReady = false;
+
+      try {
+        await getToken(messaging, {
+          vapidKey: VAPID_PUBLIC_KEY,
+          serviceWorkerRegistration
+        });
+        messagingRegistrationReady = true;
+      } catch {
+        fcmRegistrationRemoved = "not confirmed";
+      }
+
+      if (messagingRegistrationReady) {
+        try {
+          const unsubscribed = await deleteToken(messaging);
+          fcmRegistrationRemoved = true;
+          if (unsubscribed) {
+            pushSubscriptionUnsubscribed = true;
+          } else {
+            const remainingSubscription =
+              await serviceWorkerRegistration.pushManager.getSubscription();
+            if (!remainingSubscription) {
+              pushSubscriptionUnsubscribed = true;
+            } else {
+              const unsubscribedAgain =
+                await remainingSubscription.unsubscribe();
+              pushSubscriptionUnsubscribed = unsubscribedAgain ||
+                !(await serviceWorkerRegistration.pushManager.getSubscription());
+            }
+          }
+        } catch {
+          if (fcmRegistrationRemoved !== true) {
+            fcmRegistrationRemoved = "not confirmed";
+          }
+        }
+      }
+
+      if (
+        !messagingRegistrationReady ||
+        fcmRegistrationRemoved !== true ||
+        pushSubscriptionUnsubscribed !== true
+      ) {
+        try {
+          const subscription =
+            await serviceWorkerRegistration.pushManager.getSubscription();
+          if (!subscription) {
+            pushSubscriptionUnsubscribed = true;
+          } else {
+            const unsubscribed = await subscription.unsubscribe();
+            pushSubscriptionUnsubscribed = unsubscribed ||
+              !(await serviceWorkerRegistration.pushManager.getSubscription());
+          }
+        } catch {
+          pushSubscriptionUnsubscribed = false;
+        }
+      }
+    } else {
+      if (serviceWorkerRegistration && existingPushSubscription) {
+        try {
+          pushSubscriptionUnsubscribed =
+            await existingPushSubscription.unsubscribe();
+        } catch {
+          pushSubscriptionUnsubscribed = false;
+        }
+      } else if (serviceWorkerRegistration) {
+        pushSubscriptionUnsubscribed = true;
+      }
+
+      if (messagingSupported && !existingPushSubscription) {
+        fcmRegistrationRemoved =
+          "not confirmed (no existing scoped push subscription)";
+      } else if (!messagingSupported) {
+        fcmRegistrationRemoved = "not confirmed (messaging unsupported)";
+      } else {
+        fcmRegistrationRemoved =
+          "not confirmed (permission not granted; no permission requested)";
+      }
+    }
+
+    try {
+      await deleteDoc(deviceRef);
+      deviceRecordRemoved = true;
+    } catch {
+      deviceRecordRemoved = false;
+    }
+
+    if (deviceRecordRemoved) {
+      try {
+        localStorage.removeItem(getDeviceStorageKey(user.uid));
+      } catch {
+        // Firestore is authoritative; local status is only a display hint.
+      }
+    }
+
+    const allCleanupSucceeded =
+      fcmRegistrationRemoved === true &&
+      pushSubscriptionUnsubscribed === true &&
+      deviceRecordRemoved;
+
+    if (allCleanupSucceeded) {
+      showNotificationStatus(
+        "Notifications are disabled for this device. Browser permission remains unchanged and can be changed separately in Android or Chrome settings.",
+        "success"
+      );
+    } else {
+      showNotificationStatus(
+        `Cleanup incomplete. FCM registration removed: ${fcmRegistrationRemoved === true ? "yes" : fcmRegistrationRemoved}. Browser push subscription removed: ${pushSubscriptionUnsubscribed === true ? "yes" : pushSubscriptionUnsubscribed === false ? "no" : "not confirmed"}. Firestore device record removed: ${deviceRecordRemoved ? "yes" : "no"}. Browser permission was not changed.`,
+        "warning"
+      );
+    }
+  } catch (error) {
+    showNotificationStatus(
+      getErrorMessage(
+        error,
+        "Unable to disable notifications. Please try again."
+      ),
+      "error"
+    );
+  } finally {
+    notificationActionInProgress = false;
+    setNotificationButtonsDisabled(false);
+  }
+});
 
 function updateAvatar(name, photoURL = "") {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -569,6 +1054,7 @@ onAuthStateChanged(auth, (user) => {
   currentUser = user;
   profileLoaded = false;
   profileFormDirty = false;
+  refreshNotificationStatus(user);
 
   document.getElementById("displayEmail").textContent =
     user.email || "";
@@ -874,6 +1360,12 @@ document.getElementById("logoutBtn")
     logoutBtn.disabled = true;
 
     try {
+      const user = auth.currentUser;
+      if (!user) {
+        throw new Error("No authenticated user is available for logout.");
+      }
+
+      await removeCurrentDevicePushRegistration(user);
       await signOut(auth);
       window.location.replace("login.html");
 
@@ -881,7 +1373,7 @@ document.getElementById("logoutBtn")
       console.error("Logout error:", error);
 
       showMessage(
-        "Unable to log out. Please try again.",
+        "Unable to safely log out because this device's notification registration could not be removed. Check your connection and try again.",
         "error"
       );
 

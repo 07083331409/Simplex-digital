@@ -274,6 +274,10 @@ input::placeholder {
   text-decoration: underline;
 }
 
+.dashboard-return[hidden] {
+  display: none;
+}
+
 .terms {
   text-align: center;
   color: #71839D;
@@ -306,6 +310,9 @@ input::placeholder {
   </p>
 
   <div id="message" class="message" role="alert"></div>
+  <a class="login-link dashboard-return" id="returnToDashboard" href="dashboard.html" hidden>
+    Return to dashboard and log out before creating another account
+  </a>
 
   <form id="registerForm">
 
@@ -384,6 +391,9 @@ input::placeholder {
 
 <script type="module">
 
+import { auth } from "./firebase.js";
+import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-auth.js";
+
 const form = document.getElementById("registerForm");
 const message = document.getElementById("message");
 const submitBtn = document.getElementById("submitBtn");
@@ -393,6 +403,7 @@ const pictureInput = document.getElementById("pictureInput");
 const choosePictureBtn = document.getElementById("choosePictureBtn");
 const picturePreviewImage = document.getElementById("picturePreviewImage");
 const picturePlaceholder = document.getElementById("picturePlaceholder");
+const returnToDashboard = document.getElementById("returnToDashboard");
 
 const CLOUD_NAME = "ewzaj6yw";
 const UPLOAD_PRESET = "simplexping_profiles";
@@ -406,10 +417,27 @@ const ALLOWED_IMAGE_TYPES = [
 let selectedPicture = null;
 let previewObjectURL = null;
 let submitting = false;
+let currentAuthUser = null;
+let authStateError = false;
+let registrationSucceeded = false;
+let initialAuthStateResolved = false;
+let resolveInitialAuthState;
+const initialAuthState = new Promise(resolve => {
+  resolveInitialAuthState = resolve;
+});
 
 function showMessage(text, type) {
   message.textContent = text;
   message.className = "message " + type;
+}
+
+function showAlreadySignedInMessage() {
+  showMessage(
+    "You are already signed in. Return to your dashboard and use Log out before creating another account.",
+    "error"
+  );
+  returnToDashboard.hidden = false;
+  setSubmitting(true, "Already signed in");
 }
 
 function showError(error, stage) {
@@ -511,10 +539,58 @@ function setSubmitting(isSubmitting, label = "Create Account") {
   submitLabel.textContent = label;
 }
 
+onAuthStateChanged(auth, (user) => {
+  currentAuthUser = user;
+
+  if (!initialAuthStateResolved) {
+    initialAuthStateResolved = true;
+    resolveInitialAuthState({ user });
+  }
+
+  if (user && !submitting && !registrationSucceeded) {
+    showAlreadySignedInMessage();
+  } else if (!user && !submitting) {
+    setSubmitting(false);
+  }
+}, (error) => {
+  console.error("Registration auth-state error:", error);
+  authStateError = true;
+
+  if (!initialAuthStateResolved) {
+    initialAuthStateResolved = true;
+    resolveInitialAuthState({ error: true });
+  }
+
+  setSubmitting(true, "Verification unavailable");
+  showMessage(
+    "Unable to verify your sign-in status. Refresh the page before creating an account.",
+    "error"
+  );
+});
+
 form.addEventListener("submit", async (event) => {
+
   event.preventDefault();
 
   if (submitting) return;
+
+  setSubmitting(true, "Checking account...");
+  const restoredAuthState = await initialAuthState;
+  if (authStateError || restoredAuthState.error) {
+    setSubmitting(true, "Verification unavailable");
+    showMessage(
+      "Unable to verify your sign-in status. Refresh the page before creating an account.",
+      "error"
+    );
+    return;
+  }
+
+  if (restoredAuthState.user || currentAuthUser || auth.currentUser) {
+    showAlreadySignedInMessage();
+    return;
+  }
+
+  setSubmitting(false);
 
   if (!selectedPicture) {
     showMessage("Please choose a profile picture before creating your account.", "error");
@@ -572,12 +648,26 @@ form.addEventListener("submit", async (event) => {
 
     stage = "Creating Firebase Authentication account";
 
+    if (authStateError) {
+      showMessage(
+        "Unable to verify your sign-in status. Refresh the page before creating an account.",
+        "error"
+      );
+      return;
+    }
+
+    if (currentAuthUser || firebase.auth.currentUser) {
+      showAlreadySignedInMessage();
+      return;
+    }
+
     const credential = await authFunctions.createUserWithEmailAndPassword(
-      auth,
+      firebase.auth,
       email,
       password
     );
 
+    registrationSucceeded = true;
     const user = credential.user;
 
     stage = "Saving user name and profile picture";
@@ -602,7 +692,7 @@ form.addEventListener("submit", async (event) => {
     );
 
     showMessage(
-      "Account created successfully! Taking you to login...",
+      "Account created successfully! Taking you to your dashboard...",
       "success"
     );
 
@@ -610,7 +700,7 @@ form.addEventListener("submit", async (event) => {
     selectedPicture = null;
 
     setTimeout(() => {
-      window.location.href = "login.html?registered=1";
+      window.location.href = "dashboard.html";
     }, 1800);
 
   } catch (error) {
@@ -618,7 +708,11 @@ form.addEventListener("submit", async (event) => {
     showError(error, stage);
 
   } finally {
-    setSubmitting(false);
+    if (currentAuthUser && !registrationSucceeded) {
+      showAlreadySignedInMessage();
+    } else {
+      setSubmitting(false);
+    }
 
   }
 });

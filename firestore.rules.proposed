@@ -53,6 +53,27 @@ service cloud.firestore {
       ).data.status == 'accepted';
     }
 
+    function validPushDevice(data) {
+      return data.keys().hasOnly([
+          'token',
+          'platform',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'token',
+          'platform',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.token is string
+        && data.token.size() > 0
+        && data.token.size() <= 4096
+        && data.platform == 'web'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // USER PROFILES
     match /users/{userId} {
       allow read: if signedIn();
@@ -80,6 +101,24 @@ service cloud.firestore {
           ]);
 
       allow delete: if false;
+
+      match /pushDevices/{fid} {
+        allow read, delete: if isOwner(userId);
+
+        allow create: if isOwner(userId)
+          && fid.size() > 0
+          && fid.size() <= 128
+          && validPushDevice(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isOwner(userId)
+          && fid.size() > 0
+          && fid.size() <= 128
+          && validPushDevice(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+      }
     }
 
     // CONTACT REQUESTS
