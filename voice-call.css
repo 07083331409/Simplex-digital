@@ -1,0 +1,92 @@
+.voice-call-overlay {
+  position: fixed;
+  z-index: 9999;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(3, 10, 19, .82);
+}
+
+.voice-call-overlay[hidden] {
+  display: none;
+}
+
+.voice-call-panel {
+  width: min(100%, 420px);
+  padding: 28px;
+  border: 1px solid #31547b;
+  border-radius: 20px;
+  background: #10233a;
+  color: #edf4fd;
+  text-align: center;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+}
+
+.voice-call-panel h2 {
+  margin: 0 0 10px;
+  font-size: 21px;
+}
+
+.voice-call-peer {
+  margin: 0 0 8px;
+  color: #d3e4f8;
+  font-weight: 600;
+}
+
+.voice-call-status {
+  min-height: 24px;
+  margin: 0 0 20px;
+  color: #9fc2ed;
+}
+
+.voice-call-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.voice-call-actions button,
+.voice-call-start {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid #3c72aa;
+  border-radius: 12px;
+  background: #1d5e9d;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voice-call-actions button:hover,
+.voice-call-start:hover {
+  background: #2874bb;
+}
+
+.voice-call-actions button:focus-visible,
+.voice-call-start:focus-visible {
+  outline: 3px solid #90c4ff;
+  outline-offset: 3px;
+}
+
+.voice-call-actions button[hidden] {
+  display: none;
+}
+
+.voice-call-start {
+  flex: 0 0 auto;
+  min-height: 42px;
+  padding: 0 13px;
+}
+
+@media (max-width: 480px) {
+  .voice-call-panel {
+    padding: 22px 18px;
+  }
+
+  .voice-call-actions button {
+    flex: 1 1 120px;
+  }
+}

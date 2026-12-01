@@ -852,6 +852,7 @@ button:disabled {
   }
 }
 </style>
+<link rel="stylesheet" href="voice-call.css">
 </head>
 
 <body>
@@ -888,6 +889,9 @@ button:disabled {
       <h3 id="chatName">Contact</h3>
       <p>SIMPLEXPING member</p>
     </div>
+    <button type="button" class="voice-call-start" id="voiceCallButton" hidden>
+      Call
+    </button>
   </div>
 
   <div id="messages">
@@ -1023,6 +1027,7 @@ button:disabled {
 <script type="module">
 
 import { auth, db } from "./firebase.js";
+import { startOutgoingVoiceCall } from "./voice-call.js";
 
 import {
   onAuthStateChanged
@@ -1070,6 +1075,7 @@ const chatName = document.getElementById("chatName");
 const chatAvatar = document.getElementById("chatAvatar");
 const backToContactsButton =
   document.getElementById("backToContacts");
+const voiceCallButton = document.getElementById("voiceCallButton");
 
 const attachmentButtons =
   document.getElementById("attachmentButtons");
@@ -1882,6 +1888,7 @@ async function openChat(uid) {
   chatReady = false;
   conversationId = null;
   otherUserId = uid;
+  voiceCallButton.hidden = true;
 
   showStatus("Opening conversation...");
 
@@ -1925,6 +1932,7 @@ async function openChat(uid) {
 
     contactList.style.display = "none";
     chatScreen.style.display = "flex";
+    voiceCallButton.hidden = false;
     messageForm.hidden = false;
     attachmentButtons.hidden = false;
     mediaHelp.hidden = false;
@@ -2514,6 +2522,7 @@ backToContactsButton.addEventListener("click", () => {
 
   conversationId = null;
   otherUserId = null;
+  voiceCallButton.hidden = true;
   chatReady = false;
   currentMessageDocuments = [];
 
@@ -2553,6 +2562,7 @@ onAuthStateChanged(auth, async (user) => {
   loadedContactProfileIds.clear();
 
   currentUser = user;
+  voiceCallButton.hidden = true;
   currentUserProfile = {
     fullName: user?.displayName || "",
     photoURL: user?.photoURL || ""
@@ -2602,6 +2612,23 @@ onAuthStateChanged(auth, async (user) => {
   } catch (error) {
     console.error("Page initialization failed:", error);
     showStatus("Could not initialize messages. Please refresh and try again.");
+  }
+});
+
+voiceCallButton.addEventListener("click", async () => {
+  if (!currentUser || !otherUserId || !chatReady || voiceCallButton.disabled) {
+    return;
+  }
+
+  voiceCallButton.disabled = true;
+  try {
+    await startOutgoingVoiceCall(otherUserId, otherUserName);
+  } catch (error) {
+    showStatus(
+      error instanceof Error ? error.message : "Could not start the voice call."
+    );
+  } finally {
+    voiceCallButton.disabled = false;
   }
 });
 

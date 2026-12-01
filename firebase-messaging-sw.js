@@ -27,6 +27,18 @@ self.addEventListener("notificationclick", (event) => {
   event.stopImmediatePropagation();
   event.notification.close();
 
+  const notificationData = event.notification.data || {};
+  const callId = typeof notificationData.callId === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(notificationData.callId)
+    ? notificationData.callId
+    : null;
+  const targetUrl = callId
+    ? new URL(
+        `${APP_BASE_PATH}call.html?callId=${encodeURIComponent(callId)}`,
+        self.location.origin
+      ).href
+    : appUrl;
+
   event.waitUntil(
     self.clients.matchAll({
       type: "window",
@@ -37,11 +49,11 @@ self.addEventListener("notificationclick", (event) => {
       );
 
       if (appClient) {
-        await appClient.navigate(appUrl);
+        await appClient.navigate(targetUrl);
         return appClient.focus();
       }
 
-      return self.clients.openWindow(appUrl);
+      return self.clients.openWindow(targetUrl);
     })
   );
 });
@@ -57,7 +69,8 @@ messaging.onBackgroundMessage((payload) => {
   const callId = typeof data.callId === "string" &&
     /^[A-Za-z0-9_-]{1,128}$/.test(data.callId)
     ? data.callId
-    : "active";
+    : null;
+  if (!callId) return;
   const callType = data.callType === "video" ? "video" : "voice";
 
   return self.registration.showNotification("Incoming SIMPLEXPING call", {
@@ -65,6 +78,6 @@ messaging.onBackgroundMessage((payload) => {
     icon: `${APP_BASE_PATH}images/icon-192.png`,
     tag: `simplexping-call-${callId}`,
     renotify: false,
-    data: { appPath: APP_BASE_PATH }
+    data: { callId, type: "incoming_call" }
   });
 });

@@ -4,6 +4,10 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // =====================================================
+    // GENERAL SECURITY HELPERS
+    // =====================================================
+
     function signedIn() {
       return request.auth != null;
     }
@@ -12,18 +16,11 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == userId;
     }
 
-    function validUserProfile(userId) {
-      return request.resource.data.uid == userId
-        && request.resource.data.fullName is string
-        && request.resource.data.fullName.size() >= 2
-        && request.resource.data.fullName.size() <= 80
-        && request.resource.data.email == request.auth.token.email;
-    }
-
     function isParticipant(conversationId) {
       return signedIn()
         && request.auth.uid in
-          get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+          get(/databases/$(database)/documents/conversations/$(conversationId))
+            .data.participants;
     }
 
     function isContactRequestParticipant() {
@@ -33,6 +30,22 @@ service cloud.firestore {
           || request.auth.uid == resource.data.receiverId
         );
     }
+
+    // =====================================================
+    // USER PROFILE VALIDATION
+    // =====================================================
+
+    function validUserProfile(userId) {
+      return request.resource.data.uid == userId
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 2
+        && request.resource.data.fullName.size() <= 80
+        && request.resource.data.email == request.auth.token.email;
+    }
+
+    // =====================================================
+    // CONTACT REQUEST VALIDATION
+    // =====================================================
 
     function validContactRequest() {
       return request.resource.data.senderId == request.auth.uid
@@ -74,8 +87,403 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // =====================================================
+    // REPLY VALIDATION
+    // =====================================================
+
+    function validReply() {
+      return request.resource.data.replyTo is map
+        && request.resource.data.replyTo.keys().hasOnly([
+          'messageId',
+          'senderId',
+          'senderName',
+          'text',
+          'type'
+        ])
+        && request.resource.data.replyTo.messageId is string
+        && request.resource.data.replyTo.senderId is string
+        && request.resource.data.replyTo.senderName is string
+        && request.resource.data.replyTo.senderName.size() <= 80
+        && request.resource.data.replyTo.text is string
+        && request.resource.data.replyTo.text.size() <= 2000
+        && request.resource.data.replyTo.type in [
+          'text',
+          'image',
+          'audio',
+          'video'
+        ];
+    }
+
+    // =====================================================
+    // CLOUDINARY CHAT MEDIA VALIDATION
+    // =====================================================
+
+    function validChatMedia() {
+      return request.resource.data.isChatMedia == true
+        && request.resource.data.cloudinaryAssetId is string
+        && request.resource.data.cloudinaryAssetId.size() > 0
+        && request.resource.data.cloudinaryAssetId.size() <= 128
+        && request.resource.data.cloudinaryPublicId is string
+        && request.resource.data.cloudinaryPublicId.size() > 0
+        && request.resource.data.cloudinaryPublicId.size() <= 255
+        && request.resource.data.cloudinaryResourceType in [
+          'image',
+          'video'
+        ]
+        && request.resource.data.cloudinaryAssetFolder
+          == 'simplexping/chat-media'
+        && request.resource.data.fileName is string
+        && request.resource.data.fileName.size() > 0
+        && request.resource.data.fileName.size() <= 255
+        && request.resource.data.fileSize is int
+        && request.resource.data.fileSize > 0
+        && (
+          (
+            request.resource.data.type == 'image'
+            && request.resource.data.fileSize <= 5242880
+            && request.resource.data.cloudinaryResourceType == 'image'
+          )
+          ||
+          (
+            request.resource.data.type == 'audio'
+            && request.resource.data.fileSize <= 10485760
+            && request.resource.data.cloudinaryResourceType == 'video'
+          )
+          ||
+          (
+            request.resource.data.type == 'video'
+            && request.resource.data.fileSize <= 20971520
+            && request.resource.data.cloudinaryResourceType == 'video'
+          )
+        );
+    }
+
+    // =====================================================
+    // GROUP CHAT SECURITY HELPERS
+    // =====================================================
+
+    function groupExists(groupId) {
+      return exists(
+        /databases/$(database)/documents/groupConversations/$(groupId)
+      );
+    }
+
+    function isGroupMember(groupId) {
+      return signedIn()
+        && exists(
+          /databases/$(database)/documents/groupConversations/$(groupId)/members/$(request.auth.uid)
+        );
+    }
+
+    function isGroupAdmin(groupId) {
+      return isGroupMember(groupId)
+        && get(
+          /databases/$(database)/documents/groupConversations/$(groupId)/members/$(request.auth.uid)
+        ).data.role == 'admin';
+    }
+
+    function validGroupName() {
+      return request.resource.data.groupName is string
+        && request.resource.data.groupName.size() >= 2
+        && request.resource.data.groupName.size() <= 60;
+    }
+
+    // =====================================================
+    // VOICE CALL SECURITY HELPERS
+    // =====================================================
+
+    function voiceCallPath(callId) {
+      return /databases/$(database)/documents/voiceCalls/$(callId);
+    }
+
+    function isVoiceCallParticipant(callId) {
+      return signedIn()
+        && exists(voiceCallPath(callId))
+        && request.auth.uid in get(voiceCallPath(callId)).data.participants;
+    }
+
+    function hasAcceptedVoiceContact(contactId, callerId, calleeId) {
+      return contactId is string
+        && contactId.size() > 0
+        && contactId.size() <= 128
+        && acceptedVoiceContactDocumentsMatch(
+          contactId,
+          callerId,
+          calleeId
+        );
+    }
+
+    // Check both documents exist before accessing their data.
+
+    function acceptedVoiceContactDocumentsMatch(
+      contactId,
+      callerId,
+      calleeId
+    ) {
+      let contactPath =
+        /databases/$(database)/documents/contacts/$(contactId);
+
+      let requestPath =
+        /databases/$(database)/documents/contactRequests/$(contactId);
+
+      return exists(contactPath)
+        && exists(requestPath)
+        && get(contactPath).data.requestId == contactId
+        && get(contactPath).data.participants is list
+        && get(contactPath).data.participants.size() == 2
+        && get(requestPath).data.status == 'accepted'
+        && get(requestPath).data.senderId is string
+        && get(requestPath).data.receiverId is string
+        && get(requestPath).data.senderId != get(requestPath).data.receiverId
+        && get(contactPath).data.participants == [
+          get(requestPath).data.senderId,
+          get(requestPath).data.receiverId
+        ]
+        && callerId in get(contactPath).data.participants
+        && calleeId in get(contactPath).data.participants;
+    }
+
+    function validVoiceDescription(description, expectedType) {
+      return description is map
+        && description.keys().hasOnly(['type', 'sdp'])
+        && description.keys().hasAll(['type', 'sdp'])
+        && description.type == expectedType
+        && description.sdp is string
+        && description.sdp.size() > 0
+        && description.sdp.size() <= 20000;
+    }
+
+    function validVoiceCallCreate(callId) {
+      return callId.size() > 0
+        && callId.size() <= 128
+        && request.resource.data.keys().hasOnly([
+          'callerId',
+          'calleeId',
+          'participants',
+          'contactId',
+          'status',
+          'offer',
+          'createdAt',
+          'updatedAt',
+          'expiresAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'callerId',
+          'calleeId',
+          'participants',
+          'contactId',
+          'status',
+          'offer',
+          'createdAt',
+          'updatedAt',
+          'expiresAt'
+        ])
+        && request.resource.data.callerId is string
+        && request.resource.data.callerId.size() > 0
+        && request.resource.data.callerId.size() <= 128
+        && request.resource.data.callerId == request.auth.uid
+        && request.resource.data.calleeId is string
+        && request.resource.data.calleeId.size() > 0
+        && request.resource.data.calleeId.size() <= 128
+        && request.resource.data.calleeId != request.auth.uid
+        && request.resource.data.participants == [
+          request.resource.data.callerId,
+          request.resource.data.calleeId
+        ]
+        && hasAcceptedVoiceContact(
+          request.resource.data.contactId,
+          request.resource.data.callerId,
+          request.resource.data.calleeId
+        )
+        && request.resource.data.status == 'ringing'
+        && validVoiceDescription(request.resource.data.offer, 'offer')
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt
+          <= request.time + duration.value(60, 's');
+    }
+
+    function voiceCallIdentityUnchanged() {
+      return request.resource.data.callerId == resource.data.callerId
+        && request.resource.data.calleeId == resource.data.calleeId
+        && request.resource.data.participants == resource.data.participants
+        && request.resource.data.contactId == resource.data.contactId
+        && request.resource.data.offer == resource.data.offer
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.expiresAt == resource.data.expiresAt
+        && request.resource.data.keys().hasOnly([
+          'callerId',
+          'calleeId',
+          'participants',
+          'contactId',
+          'status',
+          'offer',
+          'createdAt',
+          'updatedAt',
+          'expiresAt',
+          'answer',
+          'acceptedAt',
+          'rejectedAt',
+          'cancelledAt',
+          'endedAt',
+          'endedBy',
+          'missedAt',
+          'missedBy'
+        ]);
+    }
+
+    function receiverCanAcceptVoiceCall() {
+      return signedIn()
+        && request.auth.uid == resource.data.calleeId
+        && resource.data.status == 'ringing'
+        && request.time < resource.data.expiresAt
+        && voiceCallIdentityUnchanged()
+        && request.resource.data.status == 'accepted'
+        && validVoiceDescription(request.resource.data.answer, 'answer')
+        && request.resource.data.acceptedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasAll(['status', 'answer', 'acceptedAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'answer', 'acceptedAt', 'updatedAt']);
+    }
+
+    function receiverCanRejectVoiceCall() {
+      return signedIn()
+        && request.auth.uid == resource.data.calleeId
+        && resource.data.status == 'ringing'
+        && request.time < resource.data.expiresAt
+        && voiceCallIdentityUnchanged()
+        && request.resource.data.status == 'rejected'
+        && request.resource.data.rejectedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasAll(['status', 'rejectedAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'rejectedAt', 'updatedAt']);
+    }
+
+    function callerCanCancelVoiceCall() {
+      return signedIn()
+        && request.auth.uid == resource.data.callerId
+        && resource.data.status == 'ringing'
+        && request.time < resource.data.expiresAt
+        && voiceCallIdentityUnchanged()
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasAll(['status', 'cancelledAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'cancelledAt', 'updatedAt']);
+    }
+
+    function participantCanEndVoiceCall() {
+      return signedIn()
+        && request.auth.uid in resource.data.participants
+        && resource.data.status == 'accepted'
+        && voiceCallIdentityUnchanged()
+        && request.resource.data.status == 'ended'
+        && request.resource.data.endedBy == request.auth.uid
+        && request.resource.data.endedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasAll(['status', 'endedBy', 'endedAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'endedBy', 'endedAt', 'updatedAt']);
+    }
+
+    function participantCanMarkVoiceCallMissed() {
+      return signedIn()
+        && request.auth.uid in resource.data.participants
+        && resource.data.status == 'ringing'
+        && request.time >= resource.data.expiresAt
+        && voiceCallIdentityUnchanged()
+        && request.resource.data.status == 'missed'
+        && request.resource.data.missedBy == request.auth.uid
+        && request.resource.data.missedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasAll(['status', 'missedBy', 'missedAt', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'missedBy', 'missedAt', 'updatedAt']);
+    }
+
+    function validVoiceCandidate(data) {
+      return data.keys().hasOnly([
+          'candidate',
+          'sdpMid',
+          'sdpMLineIndex',
+          'usernameFragment',
+          'createdAt'
+        ])
+        && data.keys().hasAll(['candidate', 'createdAt'])
+        && data.candidate is string
+        && data.candidate.size() > 0
+        && data.candidate.size() <= 4096
+        && (
+          !('sdpMid' in data)
+          || data.sdpMid == null
+          || (
+            data.sdpMid is string
+            && data.sdpMid.size() <= 128
+          )
+        )
+        && (
+          !('sdpMLineIndex' in data)
+          || data.sdpMLineIndex == null
+          || (
+            data.sdpMLineIndex is int
+            && data.sdpMLineIndex >= 0
+            && data.sdpMLineIndex <= 255
+          )
+        )
+        && (
+          !('usernameFragment' in data)
+          || data.usernameFragment == null
+          || (
+            data.usernameFragment is string
+            && data.usernameFragment.size() <= 256
+          )
+        )
+        && data.createdAt == request.time;
+    }
+
+    function voiceCallCanReceiveCandidates(callId) {
+      return isVoiceCallParticipant(callId)
+        && (
+          get(voiceCallPath(callId)).data.status == 'accepted'
+          || (
+            get(voiceCallPath(callId)).data.status == 'ringing'
+            && request.time < get(voiceCallPath(callId)).data.expiresAt
+          )
+        );
+    }
+
+    function voiceCallCanDeleteCandidates(callId) {
+      return isVoiceCallParticipant(callId)
+        && (
+          get(voiceCallPath(callId)).data.status in [
+            'rejected',
+            'cancelled',
+            'ended',
+            'missed'
+          ]
+          || (
+            get(voiceCallPath(callId)).data.status == 'ringing'
+            && request.time >= get(voiceCallPath(callId)).data.expiresAt
+          )
+        );
+    }
+
+    // =====================================================
     // USER PROFILES
+    // =====================================================
+
     match /users/{userId} {
+
       allow read: if signedIn();
 
       allow create: if isOwner(userId)
@@ -121,8 +529,12 @@ service cloud.firestore {
       }
     }
 
+    // =====================================================
     // CONTACT REQUESTS
+    // =====================================================
+
     match /contactRequests/{requestId} {
+
       allow create: if signedIn()
         && validContactRequest()
         && exists(
@@ -137,7 +549,10 @@ service cloud.firestore {
         && request.resource.data.senderId == resource.data.senderId
         && request.resource.data.receiverId == resource.data.receiverId
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.status in ['accepted', 'rejected']
+        && request.resource.data.status in [
+          'accepted',
+          'rejected'
+        ]
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status'])
         && (
@@ -150,8 +565,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // =====================================================
     // ACCEPTED CONTACT RELATIONSHIPS
+    // =====================================================
+
     match /contacts/{requestId} {
+
       allow create: if signedIn()
         && acceptedRequestExists(requestId)
         && request.auth.uid ==
@@ -182,14 +601,18 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // =====================================================
     // PRIVATE CONVERSATIONS
+    // =====================================================
+
     match /conversations/{conversationId} {
+
       allow create: if signedIn()
         && request.resource.data.participants is list
         && request.resource.data.participants.size() == 2
         && request.auth.uid in request.resource.data.participants
         && request.resource.data.participants[0]
-          != request.resource.data.participants[1]
+          < request.resource.data.participants[1]
         && conversationId ==
           request.resource.data.participants[0] + "_"
           + request.resource.data.participants[1]
@@ -207,14 +630,14 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // MESSAGES: TEXT, IMAGES, AUDIO, VIDEO AND REPLIES
+      // PRIVATE CHAT MESSAGES
+
       match /messages/{messageId} {
+
         allow read: if isParticipant(conversationId);
 
         allow create: if isParticipant(conversationId)
           && request.resource.data.senderId == request.auth.uid
-          && request.resource.data.createdAt is timestamp
-          && request.resource.data.createdAt == request.time
           && request.resource.data.text is string
           && request.resource.data.text.size() <= 2000
           && request.resource.data.type in [
@@ -223,54 +646,21 @@ service cloud.firestore {
             'audio',
             'video'
           ]
-          && request.resource.data.keys().hasOnly([
-            'senderId',
-            'text',
-            'type',
-            'createdAt',
-            'mediaUrl',
-            'fileName',
-            'fileSize',
-            'replyTo',
-            'cloudinaryPublicId',
-            'cloudinaryAssetId',
-            'cloudinaryResourceType',
-            'isChatMedia'
-          ])
           && (
             !('replyTo' in request.resource.data)
-            || (
-              request.resource.data.replyTo is map
-              && request.resource.data.replyTo.keys().hasOnly([
-                'messageId',
-                'senderId',
-                'senderName',
-                'text',
-                'type'
-              ])
-              && request.resource.data.replyTo.messageId is string
-              && request.resource.data.replyTo.senderId is string
-              && request.resource.data.replyTo.senderName is string
-              && request.resource.data.replyTo.text is string
-              && request.resource.data.replyTo.type in [
-                'text',
-                'image',
-                'audio',
-                'video'
-              ]
-            )
+            || validReply()
           )
           && (
             (
               request.resource.data.type == 'text'
               && request.resource.data.text.size() > 0
-              && !('mediaUrl' in request.resource.data)
-              && !('fileName' in request.resource.data)
-              && !('fileSize' in request.resource.data)
-              && !('isChatMedia' in request.resource.data)
-              && !('cloudinaryPublicId' in request.resource.data)
-              && !('cloudinaryAssetId' in request.resource.data)
-              && !('cloudinaryResourceType' in request.resource.data)
+              && request.resource.data.keys().hasOnly([
+                'senderId',
+                'text',
+                'type',
+                'createdAt',
+                'replyTo'
+              ])
             )
             ||
             (
@@ -282,46 +672,25 @@ service cloud.firestore {
               && request.resource.data.mediaUrl is string
               && request.resource.data.mediaUrl.size() > 0
               && request.resource.data.mediaUrl.size() <= 2048
-              && request.resource.data.fileName is string
-              && request.resource.data.fileName.size() > 0
-              && request.resource.data.fileName.size() <= 255
-              && request.resource.data.fileSize is int
-              && request.resource.data.fileSize > 0
-              && request.resource.data.isChatMedia == true
-              && request.resource.data.cloudinaryPublicId is string
-              && request.resource.data.cloudinaryPublicId.size() > 0
-              && request.resource.data.cloudinaryPublicId.size() <= 255
-              && request.resource.data.cloudinaryAssetId is string
-              && request.resource.data.cloudinaryAssetId.size() > 0
-              && request.resource.data.cloudinaryAssetId.size() <= 128
-              && request.resource.data.cloudinaryResourceType in [
-                'image',
-                'video'
-              ]
-              && (
-                (
-                  request.resource.data.type == 'image'
-                  && request.resource.data.fileSize <= 5242880
-                  && request.resource.data.cloudinaryResourceType == 'image'
-                )
-                ||
-                (
-                  request.resource.data.type == 'audio'
-                  && request.resource.data.fileSize <= 10485760
-                  && request.resource.data.cloudinaryResourceType == 'video'
-                )
-                ||
-                (
-                  request.resource.data.type == 'video'
-                  && request.resource.data.fileSize <= 20971520
-                  && request.resource.data.cloudinaryResourceType == 'video'
-                )
-              )
+              && request.resource.data.keys().hasOnly([
+                'senderId',
+                'text',
+                'type',
+                'createdAt',
+                'mediaUrl',
+                'fileName',
+                'fileSize',
+                'replyTo',
+                'isChatMedia',
+                'cloudinaryAssetId',
+                'cloudinaryPublicId',
+                'cloudinaryResourceType',
+                'cloudinaryAssetFolder'
+              ])
+              && validChatMedia()
             )
           );
 
-        // EDIT: ONLY THE ORIGINAL SENDER CAN EDIT THEIR TEXT MESSAGE
-        // This allowlist prevents clients from changing media IDs or expiration state.
         allow update: if isParticipant(conversationId)
           && resource.data.senderId == request.auth.uid
           && resource.data.type == 'text'
@@ -340,10 +709,263 @@ service cloud.firestore {
           && request.resource.data.edited == true
           && request.resource.data.editedAt == request.time;
 
-        // DELETE: ONLY THE ORIGINAL SENDER CAN DELETE THEIR MESSAGE
         allow delete: if isParticipant(conversationId)
           && resource.data.senderId == request.auth.uid;
       }
+    }
+
+    // =====================================================
+    // GROUP CONVERSATIONS
+    // =====================================================
+
+    match /groupConversations/{groupId} {
+
+      allow read: if isGroupMember(groupId);
+
+      // CREATE GROUP
+
+      allow create: if signedIn()
+        && validGroupName()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.adminCount == 1
+        && request.resource.data.keys().hasOnly([
+          'groupName',
+          'createdBy',
+          'adminCount',
+          'groupPhotoURL',
+          'createdAt',
+          'updatedAt'
+        ])
+        && existsAfter(
+          /databases/$(database)/documents/groupConversations/$(groupId)/members/$(request.auth.uid)
+        );
+
+      // GROUP INFORMATION UPDATE
+
+      allow update: if isGroupAdmin(groupId)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.adminCount == resource.data.adminCount
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'groupName',
+            'groupPhotoURL',
+            'updatedAt'
+          ])
+        && validGroupName()
+        && (
+          !('groupPhotoURL' in request.resource.data)
+          || (
+            request.resource.data.groupPhotoURL is string
+            && request.resource.data.groupPhotoURL.size() <= 2048
+          )
+        );
+
+      allow delete: if false;
+
+      // GROUP MEMBERS
+
+      match /members/{userId} {
+
+        allow read: if isGroupMember(groupId);
+
+        // CREATOR'S FIRST MEMBERSHIP
+
+        allow create: if signedIn()
+          && userId == request.auth.uid
+          && request.resource.data.userId == userId
+          && existsAfter(
+            /databases/$(database)/documents/groupConversations/$(groupId)
+          )
+          && getAfter(
+            /databases/$(database)/documents/groupConversations/$(groupId)
+          ).data.createdBy == request.auth.uid
+          && getAfter(
+            /databases/$(database)/documents/groupConversations/$(groupId)
+          ).data.adminCount == 1
+          && request.resource.data.role == 'admin'
+          && request.resource.data.addedBy == request.auth.uid
+          && request.resource.data.joinedAt == request.time
+          && request.resource.data.keys().hasOnly([
+            'userId',
+            'role',
+            'addedBy',
+            'joinedAt'
+          ]);
+
+        // ADMINISTRATORS ADD ACCEPTED CONTACTS
+
+        allow create: if signedIn()
+          && groupExists(groupId)
+          && isGroupAdmin(groupId)
+          && userId != request.auth.uid
+          && request.resource.data.userId == userId
+          && request.resource.data.role == 'member'
+          && request.resource.data.addedBy == request.auth.uid
+          && request.resource.data.contactId is string
+          && request.resource.data.joinedAt == request.time
+          && request.resource.data.keys().hasOnly([
+            'userId',
+            'role',
+            'addedBy',
+            'contactId',
+            'joinedAt'
+          ])
+          && exists(
+            /databases/$(database)/documents/contacts/$(request.resource.data.contactId)
+          )
+          && request.auth.uid in
+            get(
+              /databases/$(database)/documents/contacts/$(request.resource.data.contactId)
+            ).data.participants
+          && userId in
+            get(
+              /databases/$(database)/documents/contacts/$(request.resource.data.contactId)
+            ).data.participants;
+
+        allow update: if false;
+
+        // MEMBERS LEAVE; ADMINS REMOVE ORDINARY MEMBERS
+
+        allow delete: if signedIn()
+          && (
+            (
+              userId == request.auth.uid
+              && resource.data.role == 'member'
+            )
+            ||
+            (
+              isGroupAdmin(groupId)
+              && resource.data.role == 'member'
+              && userId != request.auth.uid
+            )
+          );
+      }
+
+      // GROUP MESSAGES
+
+      match /messages/{messageId} {
+
+        allow read: if isGroupMember(groupId);
+
+        allow create: if isGroupMember(groupId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.type == 'text'
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.keys().hasOnly([
+            'senderId',
+            'text',
+            'type',
+            'createdAt',
+            'replyTo'
+          ])
+          && (
+            !('replyTo' in request.resource.data)
+            || validReply()
+          );
+
+        allow update: if isGroupMember(groupId)
+          && resource.data.senderId == request.auth.uid
+          && resource.data.type == 'text'
+          && request.resource.data.senderId == resource.data.senderId
+          && request.resource.data.type == resource.data.type
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly([
+              'text',
+              'edited',
+              'editedAt'
+            ])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.edited == true
+          && request.resource.data.editedAt == request.time;
+
+        allow delete: if isGroupMember(groupId)
+          && resource.data.senderId == request.auth.uid;
+      }
+    }
+
+    // =====================================================
+    // VOICE CALLS
+    // =====================================================
+
+    match /voiceCalls/{callId} {
+
+      // Participants can read their call documents.
+
+      allow get: if signedIn()
+        && request.auth.uid in resource.data.participants;
+
+      // Incoming-call queries must filter by calleeId == auth.uid.
+
+      allow list: if signedIn()
+        && request.auth.uid == resource.data.calleeId;
+
+      // Only a caller who has an accepted contact relationship
+      // with the receiver can create a call.
+
+      allow create: if signedIn()
+        && validVoiceCallCreate(callId);
+
+      // Only the permitted participant can perform each transition.
+
+      allow update: if receiverCanAcceptVoiceCall()
+        || receiverCanRejectVoiceCall()
+        || callerCanCancelVoiceCall()
+        || participantCanEndVoiceCall()
+        || participantCanMarkVoiceCallMissed();
+
+      allow delete: if false;
+
+      // CALLER ICE CANDIDATES
+
+      match /callerCandidates/{candidateId} {
+
+        allow get, list: if isVoiceCallParticipant(callId);
+
+        allow create: if signedIn()
+          && candidateId.size() > 0
+          && candidateId.size() <= 128
+          && voiceCallCanReceiveCandidates(callId)
+          && request.auth.uid == get(voiceCallPath(callId)).data.callerId
+          && validVoiceCandidate(request.resource.data);
+
+        allow update: if false;
+
+        allow delete: if voiceCallCanDeleteCandidates(callId)
+          && request.auth.uid == get(voiceCallPath(callId)).data.callerId;
+      }
+
+      // CALLEE ICE CANDIDATES
+
+      match /calleeCandidates/{candidateId} {
+
+        allow get, list: if isVoiceCallParticipant(callId);
+
+        allow create: if signedIn()
+          && candidateId.size() > 0
+          && candidateId.size() <= 128
+          && voiceCallCanReceiveCandidates(callId)
+          && request.auth.uid == get(voiceCallPath(callId)).data.calleeId
+          && validVoiceCandidate(request.resource.data);
+
+        allow update: if false;
+
+        allow delete: if voiceCallCanDeleteCandidates(callId)
+          && request.auth.uid == get(voiceCallPath(callId)).data.calleeId;
+      }
+    }
+
+    // =====================================================
+    // COLLECTION-GROUP QUERY FOR USER MEMBERSHIPS
+    // =====================================================
+
+    match /{path=**}/members/{memberId} {
+      allow read: if signedIn()
+        && resource.data.userId == request.auth.uid;
     }
   }
 }
