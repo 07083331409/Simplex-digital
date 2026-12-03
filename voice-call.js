@@ -73,18 +73,26 @@ function createCallDialog() {
   const accept = document.createElement("button");
   accept.type = "button";
   accept.textContent = "Accept";
+  accept.hidden = true;
+  accept.disabled = true;
 
   const reject = document.createElement("button");
   reject.type = "button";
   reject.textContent = "Reject";
+  reject.hidden = true;
+  reject.disabled = true;
 
   const end = document.createElement("button");
   end.type = "button";
   end.textContent = "End call";
+  end.hidden = true;
+  end.disabled = true;
 
   const mute = document.createElement("button");
   mute.type = "button";
   mute.textContent = "Mute microphone";
+  mute.hidden = true;
+  mute.disabled = true;
 
   actions.append(accept, reject, end, mute);
   panel.append(title, peerName, status, remoteAudio, actions);
@@ -108,6 +116,20 @@ function createCallDialog() {
 
 async function runCallAction(action) {
   if (callActionInProgress) return;
+
+  if (
+    (action === acceptIncomingCall || action === rejectIncomingCall) &&
+    !isValidIncomingCall(incomingCall?.data, currentUser)
+  ) {
+    clearIncomingInvitation();
+    if (!activeCall) hideCallDialog();
+    return;
+  }
+  if ((action === endCurrentCall || action === toggleMute) && !activeCall) {
+    hideCallDialog();
+    return;
+  }
+
   callActionInProgress = true;
   const ui = createCallDialog();
   [ui.accept, ui.reject, ui.end, ui.mute].forEach(button => {
@@ -120,19 +142,46 @@ async function runCallAction(action) {
   } finally {
     callActionInProgress = false;
     [ui.accept, ui.reject, ui.end, ui.mute].forEach(button => {
-      button.disabled = false;
+      button.disabled = button.hidden;
     });
   }
 }
 
 function showCallError(error) {
+  console.error("Voice call error:", error);
+
+  if (activeCall) {
+    setActiveView(
+      error instanceof Error ? error.message : "The call could not be completed."
+    );
+    return;
+  }
+
+  if (!isValidIncomingCall(incomingCall?.data, currentUser)) {
+    clearIncomingInvitation();
+    hideCallDialog();
+    return;
+  }
+
   const ui = createCallDialog();
   ui.overlay.hidden = false;
   ui.status.textContent =
     error instanceof Error ? error.message : "The call could not be completed.";
+  ui.accept.hidden = false;
+  ui.reject.hidden = false;
+  ui.end.hidden = true;
+  ui.mute.hidden = true;
+  ui.accept.disabled = false;
+  ui.reject.disabled = false;
 }
 
 function setIncomingView(callId, data, name) {
+  if (!isValidIncomingCall(data, currentUser)) {
+    clearIncomingInvitation();
+    hideCallDialog();
+    return;
+  }
+
   const ui = createCallDialog();
   if (incomingExpiryTimer) window.clearInterval(incomingExpiryTimer);
   incomingCall = { callId, data, name };
@@ -143,25 +192,26 @@ function setIncomingView(callId, data, name) {
   ui.reject.hidden = false;
   ui.end.hidden = true;
   ui.mute.hidden = true;
+  ui.accept.disabled = false;
+  ui.reject.disabled = false;
+  ui.end.disabled = true;
+  ui.mute.disabled = true;
   incomingExpiryTimer = window.setInterval(() => {
-    if (incomingCall?.callId !== callId) return;
+    if (incomingCall?.callId !== callId || activeCall) return;
     if (Date.now() < getTimestampMillis(data.expiresAt)) return;
 
-    window.clearInterval(incomingExpiryTimer);
-    incomingExpiryTimer = null;
+    const userId = currentUser?.uid;
+    clearIncomingInvitation();
+    hideCallDialog();
+    if (!userId) return;
+
     updateDoc(doc(db, "voiceCalls", callId), {
       status: "missed",
-      missedBy: currentUser.uid,
+      missedBy: userId,
       missedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
-    }).then(() => {
-      incomingCall = null;
-      setTerminalView("Missed call");
-    }).catch(() => {
-      incomingCall = null;
-      setTerminalView(
-        "This call expired, but its status could not be synced. Check your connection."
-      );
+    }).catch(error => {
+      console.error("Could not mark the expired incoming call as missed:", error);
     });
   }, 1000);
 }
@@ -173,6 +223,11 @@ function clearIncomingInvitation() {
 }
 
 function setActiveView(message) {
+  if (!activeCall) {
+    hideCallDialog();
+    return;
+  }
+
   const ui = createCallDialog();
   ui.overlay.hidden = false;
   ui.peerName.textContent = activeCall?.peerName || "SIMPLEXPING member";
@@ -181,19 +236,24 @@ function setActiveView(message) {
   ui.reject.hidden = true;
   ui.end.hidden = false;
   ui.mute.hidden = false;
+  ui.accept.disabled = true;
+  ui.reject.disabled = true;
+  ui.end.disabled = false;
+  ui.mute.disabled = false;
 }
 
-function setTerminalView(message) {
+function hideCallDialog() {
   const ui = createCallDialog();
-  ui.overlay.hidden = false;
-  ui.status.textContent = message;
-  ui.accept.hidden = true;
-  ui.reject.hidden = true;
-  ui.end.hidden = true;
-  ui.mute.hidden = true;
-  window.setTimeout(() => {
-    if (!activeCall && !incomingCall) ui.overlay.hidden = true;
-  }, 3500);
+  ui.overlay.hidden = true;
+  [ui.accept, ui.reject, ui.end, ui.mute].forEach(button => {
+    button.hidden = true;
+    button.disabled = true;
+  });
+  ui.remoteAudio.srcObject = null;
+}
+
+function setTerminalView() {
+  hideCallDialog();
 }
 
 async function getProfileName(uid) {
@@ -210,6 +270,15 @@ function getTimestampMillis(value) {
   if (typeof value?.toMillis === "function") return value.toMillis();
   if (value instanceof Date) return value.getTime();
   return 0;
+}
+
+function isValidIncomingCall(data, user) {
+  return Boolean(
+    user?.uid &&
+    data?.calleeId === user.uid &&
+    data.status === "ringing" &&
+    getTimestampMillis(data.expiresAt) > Date.now()
+  );
 }
 
 function serializeCandidate(candidate) {
@@ -323,7 +392,8 @@ function listenToCall(state) {
     (async () => {
       if (!snapshot.exists()) {
         releaseCall();
-        setTerminalView("This call is no longer available.");
+        clearIncomingInvitation();
+        setTerminalView();
         return;
       }
 
@@ -333,13 +403,8 @@ function listenToCall(state) {
       if (TERMINAL_STATES.has(data.status)) {
         releaseCall();
         clearIncomingInvitation();
-        const messages = {
-          rejected: "Call declined",
-          cancelled: "Call cancelled",
-          ended: "Call ended",
-          missed: "Missed call"
-        };
-        setTerminalView(messages[data.status]);
+        console.info(`Voice call ${data.status}:`, state.callId);
+        setTerminalView();
         return;
       }
 
@@ -378,11 +443,16 @@ function startExpiryTimer(state) {
       });
     } catch (error) {
       if (activeCall === state) {
-        state.markingMissed = false;
-        window.clearInterval(state.expiryTimer);
-        state.expiryTimer = null;
-        setActiveView("The call expired. Refresh the page to update its status.");
+        releaseCall();
+        hideCallDialog();
       }
+      console.error("Could not mark the expired voice call as missed:", error);
+      return;
+    }
+
+    if (activeCall === state) {
+      releaseCall();
+      hideCallDialog();
     }
   }, 1000);
 }
@@ -528,7 +598,11 @@ async function acceptIncomingCall() {
   const { callId } = incomingCall;
   const callRef = doc(db, "voiceCalls", callId);
   const callSnapshot = await getDoc(callRef);
-  if (!callSnapshot.exists()) throw new Error("This call is no longer available.");
+  if (!callSnapshot.exists()) {
+    clearIncomingInvitation();
+    hideCallDialog();
+    throw new Error("This call is no longer available.");
+  }
 
   const data = callSnapshot.data();
   if (
@@ -537,7 +611,7 @@ async function acceptIncomingCall() {
     getTimestampMillis(data.expiresAt) <= Date.now()
   ) {
     clearIncomingInvitation();
-    setTerminalView("This call has expired or is no longer available.");
+    setTerminalView();
     return;
   }
 
@@ -627,7 +701,7 @@ async function rejectIncomingCall() {
     updatedAt: serverTimestamp()
   });
   clearIncomingInvitation();
-  setTerminalView("Call declined");
+  setTerminalView();
 }
 
 async function endCurrentCall() {
@@ -666,7 +740,9 @@ function toggleMute() {
 }
 
 async function displayIncomingCall(callId, data) {
+  const user = currentUser;
   if (
+    !isValidIncomingCall(data, user) ||
     activeCall ||
     incomingCall?.callId === callId ||
     incomingCallLoadingId === callId
@@ -674,11 +750,33 @@ async function displayIncomingCall(callId, data) {
   incomingCallLoadingId = callId;
   try {
     const name = await getProfileName(data.callerId);
-    if (!activeCall && incomingCall?.callId !== callId) {
-      setIncomingView(callId, data, name);
-    }
+    const latestSnapshot = await getDoc(doc(db, "voiceCalls", callId));
+    if (
+      !latestSnapshot.exists() ||
+      currentUser?.uid !== user.uid ||
+      activeCall ||
+      !isValidIncomingCall(latestSnapshot.data(), user)
+    ) return;
+
+    setIncomingView(callId, latestSnapshot.data(), name);
   } finally {
     incomingCallLoadingId = null;
+  }
+}
+
+function handleIncomingCallListenerError(error) {
+  if (error?.code === "permission-denied") {
+    console.error(
+      "Incoming voice-call listener permission denied. Firestore rules must allow the signed-in callee to query voiceCalls by calleeId.",
+      error
+    );
+  } else {
+    console.error("Incoming voice-call listener failed:", error);
+  }
+
+  if (!activeCall && !isValidIncomingCall(incomingCall?.data, currentUser)) {
+    clearIncomingInvitation();
+    hideCallDialog();
   }
 }
 
@@ -690,22 +788,22 @@ function startIncomingCallListener(user) {
 
   incomingCallsStop = onSnapshot(callsQuery, snapshot => {
     const callDocument = snapshot.docs.find(item => {
-      const data = item.data();
-      return data.status === "ringing"
-        && getTimestampMillis(data.expiresAt) > Date.now();
+      return isValidIncomingCall(item.data(), user);
     });
 
     if (!callDocument) {
-      if (incomingCall && !activeCall) {
+      if (!activeCall) {
         clearIncomingInvitation();
-        createCallDialog().overlay.hidden = true;
+        hideCallDialog();
       }
       return;
     }
 
     displayIncomingCall(callDocument.id, callDocument.data())
-      .catch(showCallError);
-  }, showCallError);
+      .catch(error => {
+        console.error("Could not load a valid incoming voice call:", error);
+      });
+  }, handleIncomingCallListenerError);
 }
 
 async function loadCallFromUrl(user) {
@@ -741,7 +839,7 @@ onAuthStateChanged(auth, user => {
   clearIncomingInvitation();
   currentUser = user;
   if (!user) {
-    createCallDialog().overlay.hidden = true;
+    hideCallDialog();
     if (window.location.pathname.endsWith("/call.html")) {
       showCallError(new Error("Sign in to SIMPLEXPING to answer this call."));
     }
