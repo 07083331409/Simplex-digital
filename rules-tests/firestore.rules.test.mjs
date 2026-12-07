@@ -9,6 +9,7 @@ import {
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -266,4 +267,84 @@ test("candidate documents are limited to the matching participant side", async (
     "callerCandidates",
     "candidate-1"
   )));
+});
+
+test("expired calls can be marked missed but call documents cannot be deleted", async () => {
+  await testEnvironment.clearFirestore();
+  await seedAcceptedContact();
+  await createRingingCall("expired-call");
+
+  const caller = testEnvironment.authenticatedContext("caller").firestore();
+  const callee = testEnvironment.authenticatedContext("receiver").firestore();
+  const outsider = testEnvironment.authenticatedContext("outsider").firestore();
+  const callRef = doc(caller, "voiceCalls", "expired-call");
+  const missedUpdate = {
+    status: "missed",
+    missedBy: "caller",
+    missedAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+
+  await assertFails(updateDoc(callRef, missedUpdate));
+
+  await testEnvironment.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), "voiceCalls", "expired-call"), {
+      expiresAt: Timestamp.fromMillis(Date.now() - 1000)
+    });
+  });
+
+  await assertFails(updateDoc(
+    doc(outsider, "voiceCalls", "expired-call"),
+    missedUpdate
+  ));
+  await assertSucceeds(updateDoc(callRef, missedUpdate));
+  await assertFails(deleteDoc(doc(callee, "voiceCalls", "expired-call")));
+});
+
+test("chat media requires this project's matching Cloudinary delivery URL", async () => {
+  await testEnvironment.clearFirestore();
+
+  await testEnvironment.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), "conversations", "caller_receiver"), {
+      participants: ["caller", "receiver"],
+      updatedAt: Timestamp.now()
+    });
+  });
+
+  const caller = testEnvironment.authenticatedContext("caller").firestore();
+  const message = {
+    senderId: "caller",
+    text: "",
+    type: "image",
+    createdAt: serverTimestamp(),
+    mediaUrl:
+      "https://res.cloudinary.com/ewzaj6yw/image/upload/v1/simplexping/chat-media/test.jpg",
+    fileName: "test.jpg",
+    fileSize: 1024,
+    isChatMedia: true,
+    cloudinaryAssetId: "asset-test-123",
+    cloudinaryPublicId: "simplexping/chat-media/test",
+    cloudinaryResourceType: "image",
+    cloudinaryAssetFolder: "simplexping/chat-media"
+  };
+
+  await assertSucceeds(setDoc(
+    doc(caller, "conversations", "caller_receiver", "messages", "valid-media"),
+    message
+  ));
+  await assertFails(setDoc(
+    doc(caller, "conversations", "caller_receiver", "messages", "wrong-host"),
+    {
+      ...message,
+      mediaUrl: "https://attacker.example/image/upload/test.jpg"
+    }
+  ));
+  await assertFails(setDoc(
+    doc(caller, "conversations", "caller_receiver", "messages", "wrong-resource"),
+    {
+      ...message,
+      mediaUrl:
+        "https://res.cloudinary.com/ewzaj6yw/video/upload/v1/simplexping/chat-media/test.jpg"
+    }
+  ));
 });
